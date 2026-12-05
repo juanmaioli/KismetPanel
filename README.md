@@ -12,12 +12,17 @@ Al iniciar por primera vez, el contenedor crea los archivos base dentro de `dato
 | `datos/ssl/` | `cert.pem` y `key.pem` (si está vacía se genera un autofirmado; si ponés los tuyos usa esos) |
 | `datos/logs/` | Bases `.kismet`, `dispositivos.db` (SQLite histórica Online/Offline) y logs persistentes |
 
-## 2. 🚀 Compilar y levantar con Docker Compose
+## 2. 🚀 Compilar o descargar desde GHCR
 
 ```bash
+# Levantar usando la imagen publicada en GHCR
+docker compose pull && docker compose up -d
+
+# O compilar localmente desde el Dockerfile
 docker compose up -d --build
 ```
 
+- **Imagen GHCR:** `ghcr.io/juanmaioli/kismetpanel:latest`
 - **Panel Footstrap (HTTPS):** `https://127.0.0.1:8443`
 - **Kismet original (HTTP):** `http://127.0.0.1:2501`
 

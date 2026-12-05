@@ -1,7 +1,7 @@
 services:
   kismet:
     build: .
-    image: kismet-footstrap:latest
+    image: ghcr.io/juanmaioli/kismetpanel:latest
     container_name: kismet-footstrap
     network_mode: host
     env_file:
