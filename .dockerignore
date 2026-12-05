@@ -1,0 +1,12 @@
+.git
+.gitignore
+datos
+.env
+**/__pycache__
+*.pyc
+*.kismet
+*.pcap
+*.db
+*.db-wal
+*.db-shm
+GEMINI.md

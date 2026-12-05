@@ -1,0 +1,21 @@
+services:
+  kismet:
+    build: .
+    image: kismet-footstrap:latest
+    container_name: kismet-footstrap
+    network_mode: host
+    env_file:
+      - .env
+    devices:
+      - /dev/bus/usb:/dev/bus/usb
+    volumes:
+      - ./datos/config:/data/config
+      - ${SSL_HOST_DIR:-./datos/ssl}:/data/ssl
+      - ./datos/logs:/data/logs
+      - ${HOME}/.ssh:/ssh-host:ro
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1G
+    restart: unless-stopped

@@ -1,0 +1,14 @@
+# Privacidad / Asistente
+GEMINI.md
+
+# Datos locales editables, secretos, SSL y logs
+datos/
+.env
+panel/dispositivos.db*
+
+# Temporales y Python
+__pycache__/
+*.pyc
+*.log
+*.tmp
+.DS_Store

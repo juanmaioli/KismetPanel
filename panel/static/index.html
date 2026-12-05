@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="es-AR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      const savedScheme = localStorage.getItem("color-scheme");
+      document.querySelector('meta[name="color-scheme"]').content = savedScheme ?? "light dark";
+      const savedScale = localStorage.getItem("ui-scale");
+      if (savedScale) document.documentElement.style.setProperty("--ui-scale", savedScale);
+    } catch (_) {}
+  </script>
+  <title>Kismet · Panel Footstrap</title>
+  <link rel='icon' href='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📡</text></svg>'>
+  <link rel="stylesheet" href="/vendor/dataTables.min.css">
+  <link rel="stylesheet" href="/vendor/buttons.min.css">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Barra lateral estilo Footstrap -->
+    <aside id="sidebar" class="sidebar" aria-label="Navegación principal">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">📡</div>
+        <div>
+          <div class="brand-title">Kismet Panel</div>
+          <div class="brand-sub" id="kismet-version">Conectando...</div>
+        </div>
+      </div>
+
+      <nav aria-label="Vistas del monitor">
+        <div class="nav-group-label">Monitoreo</div>
+        <ul class="nav-list">
+          <li>
+            <button type="button" class="nav-btn" data-view="resumen" aria-current="page">
+              <span class="nav-btn-left"><span aria-hidden="true">📊</span> Resumen</span>
+            </button>
+          </li>
+          <li>
+            <button type="button" class="nav-btn" data-view="aps">
+              <span class="nav-btn-left"><span aria-hidden="true">📶</span> Redes Wi-Fi</span>
+              <span class="nav-badge" id="nav-count-aps">0</span>
+            </button>
+          </li>
+          <li>
+            <button type="button" class="nav-btn" data-view="clientes">
+              <span class="nav-btn-left"><span aria-hidden="true">📱</span> Clientes</span>
+              <span class="nav-badge" id="nav-count-clients">0</span>
+            </button>
+          </li>
+          <li>
+            <button type="button" class="nav-btn" data-view="sdr">
+              <span class="nav-btn-left"><span aria-hidden="true">📡</span> SDR / RF</span>
+              <span class="nav-badge" id="nav-count-sdr">0</span>
+            </button>
+          </li>
+          <li>
+            <button type="button" class="nav-btn" data-view="todos">
+              <span class="nav-btn-left"><span aria-hidden="true">🧭</span> Todos</span>
+              <span class="nav-badge" id="nav-count-all">0</span>
+            </button>
+          </li>
+        </ul>
+
+        <div class="nav-group-label" style="margin-top: 16px;">Espectro y Sistema</div>
+        <ul class="nav-list">
+          <li>
+            <button type="button" class="nav-btn" data-view="canales">
+              <span class="nav-btn-left"><span aria-hidden="true">📻</span> Canales</span>
+            </button>
+          </li>
+          <li>
+            <button type="button" class="nav-btn" data-view="fuentes">
+              <span class="nav-btn-left"><span aria-hidden="true">🔌</span> Fuentes</span>
+              <span class="nav-badge" id="nav-count-sources">0</span>
+            </button>
+          </li>
+          <li>
+            <button type="button" class="nav-btn" data-view="gps">
+              <span class="nav-btn-left"><span aria-hidden="true">🛰️</span> GPS</span>
+            </button>
+          </li>
+          <li>
+            <button type="button" class="nav-btn" data-view="alertas">
+              <span class="nav-btn-left"><span aria-hidden="true">🚨</span> Alertas</span>
+              <span class="nav-badge" id="nav-count-alerts">0</span>
+            </button>
+          </li>
+        </ul>
+      </nav>
+
+      <div class="sidebar-footer" aria-label="Información del servidor Kismet">
+        <div class="sidebar-footer-row">
+          <span>GPS</span>
+          <code id="sys-gps">—</code>
+        </div>
+        <div class="sidebar-footer-row">
+          <span>Memoria</span>
+          <code id="sys-mem">—</code>
+        </div>
+        <div class="sidebar-footer-row">
+          <span>Activos (60s)</span>
+          <code id="sys-active">—</code>
+        </div>
+        <div class="sidebar-footer-row">
+          <span>Actualizado</span>
+          <code id="sys-updated">—</code>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Columna principal -->
+    <div class="main-wrap">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" id="btn-menu" class="btn btn-icon menu-toggle" aria-label="Abrir menú lateral" aria-controls="sidebar" aria-expanded="false">☰</button>
+          <h1 id="page-title" class="page-title">Resumen</h1>
+          <span id="live-pill" class="live-pill" role="status" aria-live="polite">
+            <span class="live-dot" aria-hidden="true"></span>
+            <span id="live-text">En vivo</span>
+          </span>
+        </div>
+
+        <div class="topbar-actions">
+          <button type="button" id="btn-font-dec" class="btn btn-icon" aria-label="Achicar texto" title="Achicar texto">A-</button>
+          <button type="button" id="btn-font-inc" class="btn btn-icon" aria-label="Agrandar texto" title="Agrandar texto">A+</button>
+          <button type="button" id="btn-pause" class="btn" aria-pressed="false">⏸️ Pausar</button>
+          <button type="button" id="btn-refresh" class="btn">🔄 Actualizar</button>
+          <button type="button" id="btn-theme" class="btn" aria-label="Cambiar tema claro u oscuro">
+            <span class="theme-label-light"><span aria-hidden="true">🌙</span> Oscuro</span>
+            <span class="theme-label-dark"><span aria-hidden="true">☀️</span> Claro</span>
+          </button>
+        </div>
+      </header>
+
+      <main id="main-content" class="content" tabindex="-1">
+        <div id="error-banner" class="alert-banner" role="alert" hidden></div>
+
+        <!-- Vista: Resumen -->
+        <section id="view-resumen" aria-labelledby="page-title">
+          <div class="kpi-grid">
+            <button type="button" class="kpi-card kpi-link accent" data-jump="todos">
+              <span class="kpi-label">Total Dispositivos</span>
+              <span class="kpi-value" id="kpi-total">0</span>
+              <span class="kpi-sub" id="kpi-active-sub">0 activos en el último minuto</span>
+            </button>
+            <button type="button" class="kpi-card kpi-link good" data-jump="aps">
+              <span class="kpi-label">Redes Wi-Fi (APs)</span>
+              <span class="kpi-value" id="kpi-aps">0</span>
+              <span class="kpi-sub" id="kpi-open-sub">0 sin cifrado</span>
+            </button>
+            <button type="button" class="kpi-card kpi-link" data-jump="clientes">
+              <span class="kpi-label">Clientes Wi-Fi</span>
+              <span class="kpi-value" id="kpi-clients">0</span>
+              <span class="kpi-sub" id="kpi-bridged-sub">0 en modo puente</span>
+            </button>
+            <button type="button" class="kpi-card kpi-link accent" data-jump="sdr">
+              <span class="kpi-label">SDR / RF</span>
+              <span class="kpi-value" id="kpi-sdr">0</span>
+              <span class="kpi-sub" id="kpi-sdr-sub">Sensores 433 MHz / RF</span>
+            </button>
+            <button type="button" class="kpi-card kpi-link" id="kpi-gps-card" data-jump="gps">
+              <span class="kpi-label">GPS</span>
+              <span class="kpi-value" id="kpi-gps">Sin fix</span>
+              <span class="kpi-sub mono" id="kpi-gps-sub">—</span>
+            </button>
+            <button type="button" class="kpi-card kpi-link warn" data-jump="alertas">
+              <span class="kpi-label">Alertas</span>
+              <span class="kpi-value" id="kpi-alerts">0</span>
+              <span class="kpi-sub" id="kpi-sources-sub">0 fuentes activas</span>
+            </button>
+          </div>
+
+          <div class="grid-2" style="margin-top: 20px;">
+            <article class="panel-card">
+              <div class="panel-head">
+                <h2>📻 Congestión por Canal</h2>
+                <button type="button" class="btn" data-jump="canales">Ver detalle</button>
+              </div>
+              <div class="panel-body">
+                <div id="chart-channels-mini" class="bar-chart"></div>
+              </div>
+            </article>
+
+            <article class="panel-card">
+              <div class="panel-head">
+                <h2>🔐 Seguridad de Redes (APs)</h2>
+                <button type="button" class="btn" data-jump="aps">Ver redes</button>
+              </div>
+              <div class="panel-body">
+                <div id="chart-crypts" class="bar-chart"></div>
+              </div>
+            </article>
+          </div>
+
+          <article class="panel-card" style="margin-top: 20px;">
+            <div class="panel-head">
+              <h2>📶 Redes con Mejor Señal</h2>
+              <button type="button" class="btn" data-jump="aps">Ver todas</button>
+            </div>
+            <table class="data-table" id="top-aps-table">
+              <caption id="top-aps-caption" class="sr-only">Top 10 puntos de acceso ordenados por intensidad de señal</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Red</th>
+                  <th scope="col">MAC</th>
+                  <th scope="col">Canal</th>
+                  <th scope="col">Señal</th>
+                  <th scope="col">Cifrado</th>
+                  <th scope="col">Clientes</th>
+                  <th scope="col">Marca</th>
+                </tr>
+              </thead>
+              <tbody id="top-aps-body"></tbody>
+            </table>
+          </article>
+        </section>
+
+        <!-- Vista compartida de tabla de dispositivos (APs / Clientes / Todos) -->
+        <section id="view-devices" hidden aria-labelledby="page-title">
+          <article class="panel-card">
+            <div class="panel-head">
+              <div class="toolbar" style="width: 100%;">
+                <label for="filter-channel" class="sr-only">Filtrar por canal</label>
+                <select id="filter-channel" class="field">
+                  <option value="">Todos los canales</option>
+                </select>
+
+                <label for="filter-active" class="sr-only">Filtrar por estado</label>
+                <select id="filter-active" class="field">
+                  <option value="all">Todos (Online y Offline)</option>
+                  <option value="online">Solo Online</option>
+                  <option value="offline">Solo Offline</option>
+                  <option value="60">Activos (último min)</option>
+                  <option value="300">Activos (últimos 5 min)</option>
+                </select>
+
+                <span id="table-count" class="badge badge-accent">0 dispositivos</span>
+              </div>
+            </div>
+
+            <table class="data-table" id="devices-table">
+              <caption id="devices-caption" class="sr-only">Hacé clic en cualquier fila para ver el detalle completo del dispositivo</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Estado</th>
+                  <th scope="col">Nombre</th>
+                  <th scope="col">Marca</th>
+                  <th scope="col">MAC</th>
+                  <th scope="col">Tipo</th>
+                  <th scope="col">Canal</th>
+                  <th scope="col">Señal</th>
+                  <th scope="col">Cifrado</th>
+                  <th scope="col">Paquetes</th>
+                  <th scope="col">Última vez</th>
+                </tr>
+              </thead>
+              <tbody id="devices-body"></tbody>
+            </table>
+          </article>
+        </section>
+
+        <!-- Vista: Canales -->
+        <section id="view-canales" hidden aria-labelledby="page-title">
+          <article class="panel-card">
+            <div class="panel-head">
+              <h2>📻 Uso de Canales Wi-Fi</h2>
+            </div>
+            <div class="panel-body">
+              <div id="chart-channels-full" class="bar-chart"></div>
+            </div>
+          </article>
+        </section>
+
+        <!-- Vista: Fuentes -->
+        <section id="view-fuentes" hidden aria-labelledby="page-title">
+          <div id="sources-grid" class="grid-2"></div>
+        </section>
+
+        <!-- Vista: GPS -->
+        <section id="view-gps" hidden aria-labelledby="page-title">
+          <div class="kpi-grid">
+            <article class="kpi-card" id="gps-page-fix-card">
+              <div class="kpi-label">Estado / Fix</div>
+              <div class="kpi-value" id="gps-fix-val">Sin fix</div>
+              <div class="kpi-sub" id="gps-conn-sub">—</div>
+            </article>
+            <article class="kpi-card accent">
+              <div class="kpi-label">Satélites</div>
+              <div class="kpi-value" id="gps-sats-val">0 / 0</div>
+              <div class="kpi-sub" id="gps-cn0-sub">C/N0: — · Calidad: —</div>
+            </article>
+            <article class="kpi-card">
+              <div class="kpi-label">Altitud y Velocidad</div>
+              <div class="kpi-value" id="gps-alt-val">—</div>
+              <div class="kpi-sub" id="gps-speed-sub">Vel: — · Rumbo: —</div>
+            </article>
+            <article class="kpi-card">
+              <div class="kpi-label">Precisión (DOP)</div>
+              <div class="kpi-value" id="gps-prec-val">—</div>
+              <div class="kpi-sub mono" id="gps-dop-sub">HDOP: — · VDOP: —</div>
+            </article>
+          </div>
+
+          <div class="grid-2" style="margin-top: 20px;">
+            <article class="panel-card">
+              <div class="panel-head">
+                <h2>🗺️ Ubicación (OpenStreetMap)</h2>
+                <div class="toolbar">
+                  <button type="button" id="btn-gps-recenter" class="btn">🎯 Centrar</button>
+                  <a id="gps-osm-link" class="btn btn-primary" href="https://www.openstreetmap.org/" target="_blank" rel="noopener noreferrer">Abrir mapa ↗</a>
+                </div>
+              </div>
+              <div class="panel-body">
+                <div id="gps-map-wrap" class="osm-wrap">
+                  <iframe id="gps-osm-frame" class="osm-frame" title="Mapa de ubicación GPS en OpenStreetMap" loading="lazy" referrerpolicy="no-referrer-when-downgrade"></iframe>
+                  <p id="gps-map-empty" class="cell-sub" hidden>Sin coordenadas válidas todavía para mostrar en el mapa.</p>
+                </div>
+              </div>
+            </article>
+
+            <article class="panel-card">
+              <div class="panel-head">
+                <h2>🛰️ Datos Técnicos del Receptor</h2>
+              </div>
+              <div class="panel-body">
+                <div id="gps-tech-grid" class="detail-grid"></div>
+              </div>
+            </article>
+          </div>
+
+          <article class="panel-card" style="margin-top: 20px;">
+            <div class="panel-head">
+              <h2>📡 Satélites Detectados</h2>
+              <span id="gps-sats-badge" class="badge badge-accent">0 satélites</span>
+            </div>
+            <table class="data-table" id="gps-sats-table">
+              <caption id="gps-sats-caption" class="sr-only">Lista de satélites reportados por el receptor GPS</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Satélite (PRN)</th>
+                  <th scope="col">Constelación</th>
+                  <th scope="col">Estado</th>
+                  <th scope="col">Señal (C/N0)</th>
+                  <th scope="col">Elevación</th>
+                  <th scope="col">Azimut</th>
+                </tr>
+              </thead>
+              <tbody id="gps-sats-body"></tbody>
+            </table>
+          </article>
+        </section>
+
+        <!-- Vista: Alertas -->
+        <section id="view-alertas" hidden aria-labelledby="page-title">
+          <article class="panel-card">
+            <div class="panel-head">
+              <h2>🚨 Alertas Recientes de Kismet</h2>
+            </div>
+            <table class="data-table" id="alerts-table">
+              <caption id="alerts-caption" class="sr-only">Últimas 50 alertas registradas por Kismet</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Tipo</th>
+                  <th scope="col">Detalle</th>
+                  <th scope="col">Origen / Destino</th>
+                  <th scope="col">Hora</th>
+                </tr>
+              </thead>
+              <tbody id="alerts-body"></tbody>
+            </table>
+          </article>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Modal nativo de detalle de dispositivo -->
+  <dialog id="device-dialog" class="detail-dialog" closedby="any" aria-labelledby="dialog-title">
+    <div class="dialog-head">
+      <div>
+        <h1 id="dialog-title">Detalle del dispositivo</h1>
+        <div id="dialog-subtitle" class="brand-sub" style="margin-top: 4px;"></div>
+      </div>
+      <form method="dialog">
+        <button type="submit" class="btn btn-icon" aria-label="Cerrar ventana" autofocus>✕</button>
+      </form>
+    </div>
+    <div id="dialog-body" class="dialog-body"></div>
+  </dialog>
+
+  <script src="/vendor/jquery.min.js"></script>
+  <script src="/vendor/dataTables.min.js"></script>
+  <script src="/vendor/dataTables.buttons.min.js"></script>
+  <script src="/vendor/buttons.html5.min.js"></script>
+  <script src="/vendor/buttons.print.min.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
