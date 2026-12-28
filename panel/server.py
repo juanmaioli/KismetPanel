@@ -2,9 +2,11 @@
 """Servidor web, proxy liviano y persistencia SQLite para el Panel Kismet."""
 
 import base64
+import gzip
 import json
 import mimetypes
 import os
+import shutil
 import sqlite3
 import ssl
 import sys
@@ -27,6 +29,7 @@ PORT = int(os.environ.get("PANEL_PORT", "8085"))
 SSL_CERT = os.environ.get("SSL_CERT", "")
 SSL_KEY = os.environ.get("SSL_KEY", "")
 DB_PATH = Path(os.environ.get("DB_PATH", str(BASE_DIR / "dispositivos.db")))
+LOGS_DIR = Path(os.environ.get("LOGS_DIR", str(DB_PATH.parent))).resolve()
 ONLINE_TTL = int(os.environ.get("ONLINE_TTL", "120"))
 SYNC_INTERVAL = int(os.environ.get("SYNC_INTERVAL", "10"))
 
@@ -695,6 +698,406 @@ def get_device_detail(key_or_mac: str) -> dict:
         raise
 
 
+# =============================================================================
+# Gestión de Logs (listar, inspeccionar, compactar y eliminar)
+# =============================================================================
+
+COMPRESSED_EXTS = (".gz", ".zip", ".xz", ".zst", ".tgz", ".bz2")
+TEXT_EXTS = (".log", ".txt", ".json", ".csv", ".xml", ".kml", ".netxml", ".gpsxml", ".conf", ".wiglecsv")
+SQLITE_EXTS = (".kismet", ".db", ".sqlite", ".sqlite3")
+SQLITE_AUX_SUFFIXES = ("-wal", "-shm", "-journal")
+
+
+def _safe_log_path(filename: str) -> Path:
+    """Resuelve un nombre de archivo dentro de LOGS_DIR bloqueando path traversal."""
+    if not filename or "/" in filename or "\\" in filename or filename in (".", ".."):
+        raise ValueError("Nombre de archivo inválido")
+    target = (LOGS_DIR / filename).resolve()
+    if target.parent != LOGS_DIR or not target.is_file():
+        raise FileNotFoundError(f"Archivo no encontrado: {filename}")
+    return target
+
+
+def _is_panel_db(path: Path) -> bool:
+    return path.resolve() == DB_PATH.resolve()
+
+
+def _is_panel_db_aux(path: Path) -> bool:
+    db_name = DB_PATH.resolve().name
+    return any(path.name == f"{db_name}{sfx}" for sfx in SQLITE_AUX_SUFFIXES)
+
+
+def _is_sqlite_aux(path: Path) -> bool:
+    return any(path.name.endswith(sfx) for sfx in SQLITE_AUX_SUFFIXES)
+
+
+def _is_compressed(path: Path) -> bool:
+    lower = path.name.lower()
+    return any(lower.endswith(ext) for ext in COMPRESSED_EXTS)
+
+
+def _is_active_kismet(path: Path, mtime: float) -> bool:
+    if path.suffix.lower() != ".kismet":
+        return False
+    for sfx in ("-journal", "-wal"):
+        if (path.parent / f"{path.name}{sfx}").exists():
+            return True
+    return (time.time() - mtime) < 30
+
+
+def _classify_log_file(path: Path) -> tuple[str, bool, bool]:
+    """Devuelve (etiqueta_tipo, es_sqlite, es_texto)."""
+    lower = path.name.lower()
+    if _is_panel_db(path):
+        return ("Base histórica", True, False)
+    if _is_sqlite_aux(path):
+        return ("SQLite auxiliar", False, False)
+    if _is_compressed(path):
+        return ("Compactado", False, False)
+    if any(lower.endswith(ext) for ext in SQLITE_EXTS):
+        return ("Kismet DB" if lower.endswith(".kismet") else "SQLite", True, False)
+    if any(lower.endswith(ext) for ext in TEXT_EXTS):
+        return ("Texto / Log", False, True)
+    return ("Archivo", False, False)
+
+
+def _looks_like_text(path: Path) -> bool:
+    try:
+        with path.open("rb") as fh:
+            chunk = fh.read(4096)
+        return b"\x00" not in chunk
+    except OSError:
+        return False
+
+
+def list_logs() -> dict:
+    """Lista los archivos del directorio de logs con tamaños y estado."""
+    LOGS_DIR.mkdir(parents=True, exist_ok=True)
+    files = []
+    total_size = 0
+    uncompressed_size = 0
+    compressed_count = 0
+
+    for entry in LOGS_DIR.iterdir():
+        if not entry.is_file():
+            continue
+        try:
+            st = entry.stat()
+        except OSError:
+            continue
+
+        size = st.st_size
+        mtime = int(st.st_mtime)
+        total_size += size
+
+        is_db = _is_panel_db(entry)
+        is_db_aux = _is_panel_db_aux(entry)
+        is_aux = _is_sqlite_aux(entry)
+        compressed = _is_compressed(entry)
+        active_kismet = _is_active_kismet(entry, st.st_mtime)
+        kind, is_sqlite, is_text = _classify_log_file(entry)
+
+        if compressed:
+            compressed_count += 1
+        elif not is_aux:
+            uncompressed_size += size
+
+        can_compact = (is_db or (not compressed and not is_aux and not active_kismet))
+        can_delete = not is_db and not is_db_aux
+        can_view = not is_aux
+
+        files.append({
+            "name": entry.name,
+            "size": size,
+            "mtime": mtime,
+            "kind": kind,
+            "is_compressed": compressed,
+            "is_db": is_db,
+            "is_sqlite": is_sqlite,
+            "is_text": is_text,
+            "is_active": is_db or is_db_aux or active_kismet,
+            "can_view": can_view,
+            "can_compact": can_compact,
+            "can_delete": can_delete,
+        })
+
+    files.sort(key=lambda f: f["mtime"], reverse=True)
+
+    try:
+        usage = shutil.disk_usage(LOGS_DIR)
+        disk_free = usage.free
+        disk_total = usage.total
+    except OSError:
+        disk_free = 0
+        disk_total = 0
+
+    return {
+        "logs_dir": str(LOGS_DIR),
+        "file_count": len(files),
+        "total_size": total_size,
+        "uncompressed_size": uncompressed_size,
+        "compressed_count": compressed_count,
+        "disk_free": disk_free,
+        "disk_total": disk_total,
+        "files": files,
+    }
+
+
+def view_log_file(filename: str, tail_lines: int = 200) -> dict:
+    """Devuelve una vista previa segura de un archivo de log (texto, .gz de texto o SQLite)."""
+    target = _safe_log_path(filename)
+    st = target.stat()
+    tail_lines = max(20, min(1000, int(tail_lines or 200)))
+    kind, is_sqlite, is_text = _classify_log_file(target)
+
+    if is_sqlite:
+        tables = []
+        recent_messages = []
+        try:
+            conn = sqlite3.connect(f"file:{target}?mode=ro", uri=True, timeout=5)
+            try:
+                cur = conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+                )
+                table_names = [r[0] for r in cur.fetchall()][:30]
+                for tbl in table_names:
+                    try:
+                        cnt = conn.execute(f'SELECT COUNT(*) FROM "{tbl}"').fetchone()[0]
+                    except Exception:
+                        cnt = None
+                    tables.append({"name": tbl, "rows": cnt})
+
+                if "messages" in table_names:
+                    try:
+                        rows = conn.execute(
+                            "SELECT msgtime, msgtype, message FROM messages ORDER BY msgtime DESC LIMIT 40"
+                        ).fetchall()
+                        for r in rows:
+                            recent_messages.append({
+                                "time": r[0],
+                                "type": str(r[1] or ""),
+                                "text": str(r[2] or ""),
+                            })
+                    except Exception:
+                        pass
+            finally:
+                conn.close()
+        except Exception as e:
+            return {
+                "name": target.name,
+                "size": st.st_size,
+                "mtime": int(st.st_mtime),
+                "kind": kind,
+                "mode": "binary",
+                "note": f"No se pudo leer la base SQLite: {e}",
+            }
+
+        return {
+            "name": target.name,
+            "size": st.st_size,
+            "mtime": int(st.st_mtime),
+            "kind": kind,
+            "mode": "sqlite",
+            "tables": tables,
+            "messages": recent_messages,
+        }
+
+    max_bytes = 128 * 1024
+    lower = target.name.lower()
+    if lower.endswith(".gz"):
+        inner_name = lower[:-3]
+        if any(inner_name.endswith(ext) for ext in TEXT_EXTS):
+            try:
+                with gzip.open(target, "rb") as fh:
+                    raw = fh.read(max_bytes + 1)
+                truncated = len(raw) > max_bytes
+                text = raw[:max_bytes].decode("utf-8", errors="replace")
+                lines = text.splitlines()
+                if len(lines) > tail_lines:
+                    lines = lines[-tail_lines:]
+                    truncated = True
+                return {
+                    "name": target.name,
+                    "size": st.st_size,
+                    "mtime": int(st.st_mtime),
+                    "kind": kind,
+                    "mode": "text",
+                    "content": "\n".join(lines),
+                    "truncated": truncated,
+                    "lines": len(lines),
+                }
+            except Exception as e:
+                return {
+                    "name": target.name,
+                    "size": st.st_size,
+                    "mtime": int(st.st_mtime),
+                    "kind": kind,
+                    "mode": "binary",
+                    "note": f"No se pudo previsualizar el archivo comprimido: {e}",
+                }
+        return {
+            "name": target.name,
+            "size": st.st_size,
+            "mtime": int(st.st_mtime),
+            "kind": kind,
+            "mode": "binary",
+            "note": "Archivo compactado en formato binario. Podés descargarlo para inspeccionarlo.",
+        }
+
+    if is_text or _looks_like_text(target):
+        truncated = st.st_size > max_bytes
+        with target.open("rb") as fh:
+            if truncated:
+                fh.seek(st.st_size - max_bytes)
+            raw = fh.read(max_bytes)
+        text = raw.decode("utf-8", errors="replace")
+        lines = text.splitlines()
+        if truncated and lines:
+            lines = lines[1:]
+        if len(lines) > tail_lines:
+            lines = lines[-tail_lines:]
+            truncated = True
+        return {
+            "name": target.name,
+            "size": st.st_size,
+            "mtime": int(st.st_mtime),
+            "kind": kind,
+            "mode": "text",
+            "content": "\n".join(lines),
+            "truncated": truncated,
+            "lines": len(lines),
+        }
+
+    return {
+        "name": target.name,
+        "size": st.st_size,
+        "mtime": int(st.st_mtime),
+        "kind": kind,
+        "mode": "binary",
+        "note": "Archivo binario. Usá el botón de descarga para abrirlo externamente.",
+    }
+
+
+def _panel_db_total_size() -> int:
+    db_path = DB_PATH.resolve()
+    total = 0
+    for candidate in (
+        db_path,
+        db_path.parent / f"{db_path.name}-wal",
+        db_path.parent / f"{db_path.name}-shm",
+        db_path.parent / f"{db_path.name}-journal",
+    ):
+        if candidate.is_file():
+            total += candidate.stat().st_size
+    return total
+
+
+def compact_log_file(filename: str) -> dict:
+    """Compacta un log: VACUUM si es dispositivos.db o compresión gzip para el resto."""
+    target = _safe_log_path(filename)
+
+    if _is_panel_db(target):
+        before = _panel_db_total_size()
+        with DB_LOCK:
+            with db_connect() as conn:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+                conn.execute("VACUUM;")
+                conn.commit()
+        after = _panel_db_total_size()
+        return {
+            "name": target.name,
+            "new_name": target.name,
+            "action": "vacuum",
+            "before_size": before,
+            "after_size": after,
+            "saved_bytes": max(0, before - after),
+        }
+
+    if _is_sqlite_aux(target):
+        raise ValueError("No se puede compactar un archivo auxiliar de SQLite.")
+
+    if _is_compressed(target):
+        raise ValueError("El archivo ya está compactado.")
+
+    st = target.stat()
+    if _is_active_kismet(target, st.st_mtime):
+        raise ValueError("Este log de Kismet está activo en este momento; esperá a que se cierre para compactarlo.")
+
+    gz_path = target.with_name(f"{target.name}.gz")
+    if gz_path.exists():
+        raise ValueError(f"Ya existe {gz_path.name}.")
+
+    before = st.st_size
+    tmp_path = target.with_name(f".{target.name}.gz.tmp")
+    try:
+        with target.open("rb") as src, gzip.open(tmp_path, "wb", compresslevel=6) as dst:
+            shutil.copyfileobj(src, dst, length=64 * 1024)
+        os.utime(tmp_path, (st.st_atime, st.st_mtime))
+        tmp_path.replace(gz_path)
+        after = gz_path.stat().st_size
+        target.unlink()
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+    return {
+        "name": target.name,
+        "new_name": gz_path.name,
+        "action": "gzip",
+        "before_size": before,
+        "after_size": after,
+        "saved_bytes": max(0, before - after),
+    }
+
+
+def compact_all_logs() -> dict:
+    """Compacta todos los archivos elegibles en LOGS_DIR."""
+    listing = list_logs()
+    compacted = []
+    skipped = []
+    saved_total = 0
+
+    for item in listing["files"]:
+        if not item["can_compact"]:
+            continue
+        try:
+            res = compact_log_file(item["name"])
+            compacted.append(res)
+            saved_total += res["saved_bytes"]
+        except Exception as e:
+            skipped.append({"name": item["name"], "reason": str(e)})
+
+    return {
+        "ok": True,
+        "compacted": compacted,
+        "skipped": skipped,
+        "saved_bytes": saved_total,
+    }
+
+
+def delete_log_file(filename: str) -> dict:
+    """Elimina un archivo de log (protege la base histórica activa del panel)."""
+    target = _safe_log_path(filename)
+    if _is_panel_db(target) or _is_panel_db_aux(target):
+        raise ValueError("No se puede eliminar la base histórica activa del panel.")
+
+    freed = target.stat().st_size
+    target.unlink()
+
+    if target.suffix.lower() == ".kismet":
+        for sfx in SQLITE_AUX_SUFFIXES:
+            aux = target.parent / f"{target.name}{sfx}"
+            if aux.is_file():
+                try:
+                    freed += aux.stat().st_size
+                    aux.unlink()
+                except OSError:
+                    pass
+
+    return {"name": target.name, "freed_bytes": freed}
+
+
 class PanelHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         sys.stderr.write(f"[kismet-panel] {self.address_string()} - {fmt % args}\n")
@@ -730,9 +1133,17 @@ class PanelHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _read_json_body(self) -> dict:
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        if length <= 0 or length > 1024 * 1024:
+            return {}
+        raw = self.rfile.read(length)
+        return json.loads(raw.decode("utf-8", errors="replace"))
+
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
 
         if path == "/api/snapshot":
             try:
@@ -751,7 +1162,84 @@ class PanelHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": str(e)}, status=502)
             return
 
+        if path == "/api/logs":
+            try:
+                self._send_json(list_logs())
+            except Exception as e:
+                self._send_json({"error": str(e)}, status=500)
+            return
+
+        if path == "/api/logs/view":
+            name = (qs.get("name") or [""])[0]
+            tail = (qs.get("tail") or ["200"])[0]
+            try:
+                self._send_json(view_log_file(name, tail_lines=int(tail)))
+            except FileNotFoundError as e:
+                self._send_json({"error": str(e)}, status=404)
+            except ValueError as e:
+                self._send_json({"error": str(e)}, status=400)
+            except Exception as e:
+                self._send_json({"error": str(e)}, status=500)
+            return
+
+        if path == "/api/logs/download":
+            name = (qs.get("name") or [""])[0]
+            try:
+                target = _safe_log_path(name)
+                size = target.stat().st_size
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Disposition", f'attachment; filename="{target.name}"')
+                self.send_header("Content-Length", str(size))
+                self.end_headers()
+                with target.open("rb") as fh:
+                    shutil.copyfileobj(fh, self.wfile, length=64 * 1024)
+            except FileNotFoundError as e:
+                self._send_json({"error": str(e)}, status=404)
+            except ValueError as e:
+                self._send_json({"error": str(e)}, status=400)
+            except Exception as e:
+                self._send_json({"error": str(e)}, status=500)
+            return
+
         self._send_static(path)
+
+    def do_POST(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+
+        if path == "/api/logs/compact":
+            try:
+                body = self._read_json_body()
+                if body.get("all"):
+                    self._send_json(compact_all_logs())
+                else:
+                    name = str(body.get("name") or "")
+                    res = compact_log_file(name)
+                    self._send_json({"ok": True, **res})
+            except FileNotFoundError as e:
+                self._send_json({"error": str(e)}, status=404)
+            except ValueError as e:
+                self._send_json({"error": str(e)}, status=400)
+            except Exception as e:
+                self._send_json({"error": str(e)}, status=500)
+            return
+
+        if path == "/api/logs/delete":
+            try:
+                body = self._read_json_body()
+                name = str(body.get("name") or "")
+                res = delete_log_file(name)
+                self._send_json({"ok": True, **res})
+            except FileNotFoundError as e:
+                self._send_json({"error": str(e)}, status=404)
+            except ValueError as e:
+                self._send_json({"error": str(e)}, status=400)
+            except Exception as e:
+                self._send_json({"error": str(e)}, status=500)
+            return
+
+        self._send_json({"error": "Endpoint no encontrado"}, status=404)
 
 
 def main():

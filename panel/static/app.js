@@ -21,6 +21,7 @@
     fuentes: "Fuentes de Captura",
     gps: "GPS y Satélites",
     alertas: "Alertas de Seguridad",
+    logs: "Gestión de Logs",
   };
 
   const DT_LANG_ES = {
@@ -88,6 +89,19 @@
 
   function formatNumber(n) {
     return Number(n || 0).toLocaleString("es-AR");
+  }
+
+  function formatBytes(bytes) {
+    const n = Number(bytes || 0);
+    if (n < 1024) return `${n} B`;
+    const units = ["KB", "MB", "GB", "TB"];
+    let val = n / 1024;
+    let idx = 0;
+    while (val >= 1024 && idx < units.length - 1) {
+      val /= 1024;
+      idx += 1;
+    }
+    return `${val.toLocaleString("es-AR", { maximumFractionDigits: val >= 100 ? 0 : 1 })} ${units[idx]}`;
   }
 
   function signalPercent(dbm) {
@@ -287,6 +301,25 @@
         { data: "timestamp", className: "mono", render: cellRenderer },
       ],
     });
+
+    tables.logs = new DataTable("#logs-table", {
+      language: DT_LANG_ES,
+      pageLength: 25,
+      order: [[2, "desc"]],
+      layout: {
+        topStart: ["pageLength", { buttons: exportButtons("kismet-logs") }],
+        topEnd: "search",
+        bottomStart: "info",
+        bottomEnd: "paging",
+      },
+      columns: [
+        { data: "name", render: cellRenderer },
+        { data: "kind", render: cellRenderer },
+        { data: "size", className: "mono", render: cellRenderer },
+        { data: "mtime", className: "mono", render: cellRenderer },
+        { data: "actions", orderable: false, searchable: false },
+      ],
+    });
   }
 
   // =========================================================================
@@ -353,11 +386,16 @@
     $("#view-fuentes").hidden = viewName !== "fuentes";
     $("#view-gps").hidden = viewName !== "gps";
     $("#view-alertas").hidden = viewName !== "alertas";
+    $("#view-logs").hidden = viewName !== "logs";
 
     $("#sidebar").classList.remove("is-open");
     $("#btn-menu").setAttribute("aria-expanded", "false");
 
-    renderCurrentView();
+    if (viewName === "logs") {
+      fetchLogs();
+    } else {
+      renderCurrentView();
+    }
   }
 
   // =========================================================================
@@ -688,6 +726,223 @@
   }
 
   // =========================================================================
+  // Gestión de Logs (listar, ver, compactar y eliminar)
+  // =========================================================================
+
+  function showLogsFeedback(message, isError = false) {
+    const el = $("#logs-feedback");
+    if (!el) return;
+    el.textContent = message;
+    el.classList.toggle("is-error", isError);
+    el.hidden = false;
+  }
+
+  function renderLogKindBadge(file) {
+    if (file.is_db) return '<span class="badge badge-accent">Base histórica</span>';
+    if (file.is_compressed) return '<span class="badge badge-good">Compactado</span>';
+    if (file.kind === "Kismet DB") return '<span class="badge badge-warn">Kismet DB</span>';
+    return `<span class="badge">${esc(file.kind)}</span>`;
+  }
+
+  async function fetchLogs() {
+    try {
+      const res = await fetch("/api/logs", { cache: "no-store" });
+      const data = await res.json();
+      if (!res.ok || data.error) throw new Error(data.error || `Error HTTP ${res.status}`);
+
+      $("#nav-count-logs").textContent = data.file_count;
+      $("#logs-total-size").textContent = formatBytes(data.total_size);
+      $("#logs-file-count").textContent = `${data.file_count} archivo${data.file_count === 1 ? "" : "s"}`;
+      $("#logs-uncompressed-size").textContent = formatBytes(data.uncompressed_size);
+      $("#logs-compressed-count").textContent = formatNumber(data.compressed_count);
+      $("#logs-disk-free").textContent = data.disk_total
+        ? `${formatBytes(data.disk_free)} / ${formatBytes(data.disk_total)}`
+        : formatBytes(data.disk_free);
+      $("#logs-dir-path").textContent = data.logs_dir || "—";
+
+      const rows = (data.files || []).map((f) => {
+        const activeTag = f.is_active ? ' <span class="badge badge-good">Activo</span>' : "";
+        const compactLabel = f.is_db ? "VACUUM" : "Compactar";
+        const encodedName = encodeURIComponent(f.name);
+        const actions = `
+          <div class="log-actions">
+            ${f.can_view ? `<button type="button" class="btn btn-sm" data-log-action="view" data-log-name="${esc(f.name)}" aria-label="Ver ${esc(f.name)}">👁️ Ver</button>` : ""}
+            <a class="btn btn-sm" href="/api/logs/download?name=${encodedName}" download aria-label="Descargar ${esc(f.name)}">⬇️</a>
+            <button type="button" class="btn btn-sm" data-log-action="compact" data-log-name="${esc(f.name)}" ${f.can_compact ? "" : "disabled"} aria-label="${compactLabel} ${esc(f.name)}">🗜️ ${compactLabel}</button>
+            <button type="button" class="btn btn-sm btn-danger" data-log-action="delete" data-log-name="${esc(f.name)}" ${f.can_delete ? "" : "disabled"} aria-label="Eliminar ${esc(f.name)}">🗑️ Eliminar</button>
+          </div>
+        `;
+        return {
+          name: {
+            display: `<span class="mono">${esc(f.name)}</span>${activeTag}`,
+            sort: f.name.toLowerCase(),
+            filter: f.name,
+            export: f.name,
+          },
+          kind: {
+            display: renderLogKindBadge(f),
+            sort: f.kind,
+            filter: f.kind,
+            export: f.kind,
+          },
+          size: {
+            display: formatBytes(f.size),
+            sort: Number(f.size) || 0,
+            export: formatBytes(f.size),
+          },
+          mtime: {
+            display: formatDateTime(f.mtime),
+            sort: Number(f.mtime) || 0,
+            export: formatDateTime(f.mtime),
+          },
+          actions,
+        };
+      });
+
+      tables.logs.clear().rows.add(rows).draw(false);
+    } catch (err) {
+      if (state.view === "logs") {
+        showLogsFeedback(`No se pudieron cargar los logs: ${err.message}`, true);
+      }
+    }
+  }
+
+  async function openLogViewer(name) {
+    const dialog = $("#log-dialog");
+    $("#log-dialog-title").textContent = name;
+    $("#log-dialog-subtitle").textContent = "Cargando archivo...";
+    $("#log-dialog-download").href = `/api/logs/download?name=${encodeURIComponent(name)}`;
+    $("#log-dialog-body").innerHTML = '<p class="cell-sub">Leyendo contenido...</p>';
+    if (!dialog.open) dialog.showModal();
+
+    try {
+      const res = await fetch(`/api/logs/view?name=${encodeURIComponent(name)}&tail=250`, { cache: "no-store" });
+      const data = await res.json();
+      if (!res.ok || data.error) throw new Error(data.error || `Error HTTP ${res.status}`);
+
+      $("#log-dialog-subtitle").textContent = `${data.kind} · ${formatBytes(data.size)} · Modificado: ${formatDateTime(data.mtime)}`;
+
+      if (data.mode === "text") {
+        const note = data.truncated
+          ? `<p class="cell-sub" style="margin:0">Mostrando las últimas ${data.lines} líneas (archivo truncado para vista previa).</p>`
+          : "";
+        const content = data.content ? esc(data.content) : "(Archivo vacío)";
+        $("#log-dialog-body").innerHTML = `${note}<pre class="log-preview">${content}</pre>`;
+      } else if (data.mode === "sqlite") {
+        const tablesHtml = (data.tables || []).length
+          ? `<div class="detail-grid">${data.tables
+              .map(
+                (t) => `
+                  <div class="detail-item">
+                    <div class="detail-item-label">${esc(t.name)}</div>
+                    <div class="detail-item-val mono">${t.rows === null ? "—" : formatNumber(t.rows) + " filas"}</div>
+                  </div>
+                `
+              )
+              .join("")}</div>`
+          : '<p class="cell-sub">Sin tablas registradas.</p>';
+
+        const msgsHtml = (data.messages || []).length
+          ? `
+            <div>
+              <div class="detail-item-label" style="margin-bottom:8px">Últimos mensajes en el log (${data.messages.length})</div>
+              <pre class="log-preview">${data.messages
+                .map((m) => `[${formatDateTime(m.time)}] ${m.type}: ${m.text}`)
+                .map(esc)
+                .join("\n")}</pre>
+            </div>
+          `
+          : "";
+
+        $("#log-dialog-body").innerHTML = `
+          <div>
+            <div class="detail-item-label" style="margin-bottom:8px">Tablas en la base SQLite</div>
+            ${tablesHtml}
+          </div>
+          ${msgsHtml}
+        `;
+      } else {
+        $("#log-dialog-body").innerHTML = `<p class="cell-sub">${esc(data.note || "Archivo binario sin vista previa.")}</p>`;
+      }
+    } catch (err) {
+      $("#log-dialog-body").innerHTML = `<div class="alert-banner">${esc(err.message)}</div>`;
+    }
+  }
+
+  async function compactLog(name, btn) {
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch("/api/logs/compact", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+      const data = await res.json();
+      if (!res.ok || data.error) throw new Error(data.error || `Error HTTP ${res.status}`);
+
+      const msg =
+        data.action === "vacuum"
+          ? `Base ${data.name} compactada (VACUUM): ${formatBytes(data.before_size)} → ${formatBytes(data.after_size)} (ahorro: ${formatBytes(data.saved_bytes)}).`
+          : `Compactado ${data.name} → ${data.new_name}: ${formatBytes(data.before_size)} → ${formatBytes(data.after_size)} (ahorro: ${formatBytes(data.saved_bytes)}).`;
+      showLogsFeedback(msg, false);
+      await fetchLogs();
+    } catch (err) {
+      showLogsFeedback(`Error al compactar ${name}: ${err.message}`, true);
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function compactAllLogs() {
+    const btn = $("#btn-logs-compact-all");
+    btn.disabled = true;
+    try {
+      const res = await fetch("/api/logs/compact", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ all: true }),
+      });
+      const data = await res.json();
+      if (!res.ok || data.error) throw new Error(data.error || `Error HTTP ${res.status}`);
+
+      const count = (data.compacted || []).length;
+      const skipped = (data.skipped || []).length;
+      if (count === 0) {
+        showLogsFeedback("No hay archivos pendientes para compactar.", false);
+      } else {
+        const extra = skipped ? ` (${skipped} omitidos)` : "";
+        showLogsFeedback(`Se compactaron ${count} archivo(s)${extra}. Espacio ahorrado: ${formatBytes(data.saved_bytes)}.`, false);
+      }
+      await fetchLogs();
+    } catch (err) {
+      showLogsFeedback(`Error al compactar logs: ${err.message}`, true);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function deleteLog(name, btn) {
+    if (!window.confirm(`¿Eliminar definitivamente el archivo "${name}"? Esta acción no se puede deshacer.`)) {
+      return;
+    }
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch("/api/logs/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+      const data = await res.json();
+      if (!res.ok || data.error) throw new Error(data.error || `Error HTTP ${res.status}`);
+
+      showLogsFeedback(`Eliminado ${data.name}. Espacio liberado: ${formatBytes(data.freed_bytes)}.`, false);
+      await fetchLogs();
+    } catch (err) {
+      showLogsFeedback(`Error al eliminar ${name}: ${err.message}`, true);
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  // =========================================================================
   // Modal de detalle de dispositivo (nativo <dialog>)
   // =========================================================================
 
@@ -877,8 +1132,24 @@
   $("#btn-theme").addEventListener("click", toggleTheme);
   $("#btn-font-dec").addEventListener("click", () => adjustScale(-0.08));
   $("#btn-font-inc").addEventListener("click", () => adjustScale(0.08));
-  $("#btn-refresh").addEventListener("click", fetchSnapshot);
+  $("#btn-refresh").addEventListener("click", () => {
+    fetchSnapshot();
+    if (state.view === "logs") fetchLogs();
+  });
   $("#btn-gps-recenter").addEventListener("click", () => renderGpsView(true));
+  $("#btn-logs-refresh").addEventListener("click", fetchLogs);
+  $("#btn-logs-compact-all").addEventListener("click", compactAllLogs);
+
+  $("#logs-body").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-log-action]");
+    if (!btn) return;
+    const action = btn.dataset.logAction;
+    const name = btn.dataset.logName;
+    if (!name) return;
+    if (action === "view") openLogViewer(name);
+    else if (action === "compact") compactLog(name, btn);
+    else if (action === "delete") deleteLog(name, btn);
+  });
 
   $("#btn-pause").addEventListener("click", (e) => {
     state.paused = !state.paused;
@@ -920,5 +1191,6 @@
   // Inicio
   initDataTables();
   fetchSnapshot();
+  fetchLogs();
   startPolling();
 })();

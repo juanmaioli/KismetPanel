@@ -88,6 +88,12 @@
               <span class="nav-badge" id="nav-count-alerts">0</span>
             </button>
           </li>
+          <li>
+            <button type="button" class="nav-btn" data-view="logs">
+              <span class="nav-btn-left"><span aria-hidden="true">🗂️</span> Logs</span>
+              <span class="nav-badge" id="nav-count-logs">0</span>
+            </button>
+          </li>
         </ul>
       </nav>
 
@@ -373,6 +379,57 @@
             </table>
           </article>
         </section>
+
+        <!-- Vista: Logs -->
+        <section id="view-logs" hidden aria-labelledby="page-title">
+          <div class="kpi-grid">
+            <article class="kpi-card accent">
+              <div class="kpi-label">Espacio en Logs</div>
+              <div class="kpi-value mono" id="logs-total-size">—</div>
+              <div class="kpi-sub" id="logs-file-count">0 archivos</div>
+            </article>
+            <article class="kpi-card warn">
+              <div class="kpi-label">Sin compactar</div>
+              <div class="kpi-value mono" id="logs-uncompressed-size">—</div>
+              <div class="kpi-sub">Candidatos a compresión</div>
+            </article>
+            <article class="kpi-card good">
+              <div class="kpi-label">Compactados</div>
+              <div class="kpi-value mono" id="logs-compressed-count">0</div>
+              <div class="kpi-sub">Archivos .gz / comprimidos</div>
+            </article>
+            <article class="kpi-card">
+              <div class="kpi-label">Disco libre</div>
+              <div class="kpi-value mono" id="logs-disk-free">—</div>
+              <div class="kpi-sub mono" id="logs-dir-path">—</div>
+            </article>
+          </div>
+
+          <div id="logs-feedback" class="status-banner" role="status" aria-live="polite" hidden style="margin-top: 16px;"></div>
+
+          <article class="panel-card" style="margin-top: 20px;">
+            <div class="panel-head">
+              <h2>🗂️ Archivos de Logs</h2>
+              <div class="toolbar">
+                <button type="button" id="btn-logs-refresh" class="btn">🔄 Recargar</button>
+                <button type="button" id="btn-logs-compact-all" class="btn btn-primary">🗜️ Compactar todos</button>
+              </div>
+            </div>
+            <table class="data-table" id="logs-table">
+              <caption id="logs-caption" class="sr-only">Listado de archivos de logs con su tamaño y acciones para ver, compactar o eliminar</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Archivo</th>
+                  <th scope="col">Tipo</th>
+                  <th scope="col">Tamaño</th>
+                  <th scope="col">Modificado</th>
+                  <th scope="col">Acciones</th>
+                </tr>
+              </thead>
+              <tbody id="logs-body"></tbody>
+            </table>
+          </article>
+        </section>
       </main>
     </div>
   </div>
@@ -389,6 +446,23 @@
       </form>
     </div>
     <div id="dialog-body" class="dialog-body"></div>
+  </dialog>
+
+  <!-- Modal nativo de visor de log -->
+  <dialog id="log-dialog" class="detail-dialog log-dialog" closedby="any" aria-labelledby="log-dialog-title">
+    <div class="dialog-head">
+      <div>
+        <h1 id="log-dialog-title">Visor de log</h1>
+        <div id="log-dialog-subtitle" class="brand-sub" style="margin-top: 4px;"></div>
+      </div>
+      <div class="toolbar">
+        <a id="log-dialog-download" class="btn" href="#" download>⬇️ Descargar</a>
+        <form method="dialog">
+          <button type="submit" class="btn btn-icon" aria-label="Cerrar visor" autofocus>✕</button>
+        </form>
+      </div>
+    </div>
+    <div id="log-dialog-body" class="dialog-body"></div>
   </dialog>
 
   <script src="/vendor/jquery.min.js"></script>
